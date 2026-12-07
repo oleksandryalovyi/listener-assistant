@@ -71,92 +71,187 @@ struct ContentView: View {
         .padding(.bottom, 8)
     }
 
-    // MARK: - Сесія
+    // MARK: - Сесія: одна стрічка у вигляді чату
 
     private var session: some View {
-        VSplitView {
-            hintsView
-                .frame(minHeight: 120)
-            transcriptView
-                .frame(minHeight: 120)
-        }
-    }
-
-    private var hintsView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if model.hints.isEmpty {
-                    Text(model.isThinking ? "Думаю…" : "Тут з'являтимуться підказки.\n⌘↩ — попросити підказку вручну.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                ForEach(Array(model.hints.enumerated()), id: \.element.id) { index, hint in
-                    HintCard(hint: hint, isLatest: index == 0, isThinking: model.isThinking && index == 0)
-                }
-            }
-            .padding(12)
-        }
-    }
-
-    private var transcriptView: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Транскрипт").font(.caption.bold()).foregroundStyle(.secondary)
-                Spacer()
-                Button("Розбір дзвінка") { model.reviewCall() }
-                    .disabled(model.utterances.isEmpty)
-                Button("Очистити") { model.clear() }
-                    .disabled(model.utterances.isEmpty && model.hints.isEmpty)
-            }
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            ChatTimeline(model: model)
+            Divider()
+            footer
+        }
+    }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(model.utterances) { u in
-                            (Text(u.speaker.label + ": ").bold()
-                                .foregroundColor(u.speaker == .me ? .accentColor : .orange)
-                             + Text(u.text))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(u.id)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
-                }
-                .onChange(of: model.utterances.count) {
-                    if let last = model.utterances.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
+    private var footer: some View {
+        HStack {
+            Button("Розбір дзвінка") { model.reviewCall() }
+                .disabled(model.utterances.isEmpty)
+            Spacer()
+            Button {
+                model.saveAs()
+            } label: {
+                Label("Зберегти…", systemImage: "square.and.arrow.down")
             }
+            .disabled(model.utterances.isEmpty)
+            .help("Зберегти всю розмову з підказками в Markdown")
+            Button("Очистити") { model.clear() }
+                .disabled(model.utterances.isEmpty && model.hints.isEmpty)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+}
+
+/// Стрічка чату. Співрозмовник — зліва, я і підказки — справа.
+///
+/// Прокрутка: коли з'являється підказка, стрічка «пришпилює» її до верху видимої області,
+/// і мої репліки додаються нижче, не зсуваючи підказку. Щойно заговорить співрозмовник —
+/// стрічка знову їде вниз.
+private struct ChatTimeline: View {
+    @ObservedObject var model: AppModel
+    @State private var pinnedHint: UUID?
+
+    var body: some View {
+        let items = model.timeline
+        let latestHint = model.hints.last { !$0.isReview }?.id
+
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    if items.isEmpty {
+                        Text("Тут буде розмова: співрозмовник — зліва, ти й підказки — справа.\n⌘↩ — попросити підказку вручну.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 40)
+                    }
+                    ForEach(items) { item in
+                        row(item, latestHint: latestHint)
+                            .id(item.id)
+                    }
+                    Color.clear.frame(height: 1).id(bottomID)
+                }
+                .padding(12)
+            }
+            .onChange(of: items.count) {
+                follow(items.last, proxy: proxy)
+            }
+        }
+    }
+
+    private let bottomID = "chat-bottom"
+
+    private func follow(_ last: ChatItem?, proxy: ScrollViewProxy) {
+        guard let last else { pinnedHint = nil; return }
+        // Пришпилена підказка зникла (модель відповіла «—») — відпускаємо
+        if let pinned = pinnedHint, !model.hints.contains(where: { $0.id == pinned }) { pinnedHint = nil }
+
+        switch last {
+        case .hint(let h) where h.isReview:
+            pinnedHint = nil
+            withAnimation { proxy.scrollTo(h.id, anchor: .top) }
+        case .hint(let h):
+            pinnedHint = h.id
+            withAnimation { proxy.scrollTo(h.id, anchor: .top) }
+        case .utterance(let u) where u.speaker == .them:
+            pinnedHint = nil
+            withAnimation { proxy.scrollTo(bottomID, anchor: .bottom) }
+        case .utterance:
+            // Я говорю: якщо є підказка — не рухаємо її
+            if pinnedHint == nil {
+                withAnimation { proxy.scrollTo(bottomID, anchor: .bottom) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ item: ChatItem, latestHint: UUID?) -> some View {
+        switch item {
+        case .utterance(let u):
+            Bubble(utterance: u)
+        case .hint(let h) where h.isReview:
+            ReviewCard(text: h.text, isThinking: model.isThinking && h.id == model.hints.last?.id)
+        case .hint(let h):
+            HintBubble(hint: h, isLatest: h.id == latestHint,
+                       isThinking: model.isThinking && h.id == model.hints.last?.id)
         }
     }
 }
 
-private struct HintCard: View {
+private struct Bubble: View {
+    let utterance: Utterance
+    private var isMe: Bool { utterance.speaker == .me }
+
+    var body: some View {
+        HStack {
+            if isMe { Spacer(minLength: 40) }
+            Text(utterance.text)
+                .textSelection(.enabled)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(isMe ? Color.accentColor.opacity(0.85) : Color.secondary.opacity(0.15))
+                )
+                .foregroundStyle(isMe ? Color.white : Color.primary)
+            if !isMe { Spacer(minLength: 40) }
+        }
+    }
+}
+
+private struct HintBubble: View {
     let hint: Hint
     let isLatest: Bool
     let isThinking: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if hint.isReview {
-                Text("Розбір дзвінка").font(.caption.bold()).foregroundStyle(.secondary)
+        let parsed = Coach.parseHint(hint.text)
+        HStack {
+            Spacer(minLength: 24)
+            VStack(alignment: .leading, spacing: 5) {
+                if hint.text.isEmpty {
+                    Text(isThinking ? "💡 думаю…" : "💡").foregroundStyle(.secondary)
+                }
+                if !parsed.meta.isEmpty {
+                    Label(parsed.meta, systemImage: "lightbulb.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+                if !parsed.example.isEmpty {
+                    Text("«\(parsed.example)»")
+                        .font(isLatest ? .body : .callout)
+                        .italic()
+                }
             }
-            Text(hint.text.isEmpty && isThinking ? "…" : hint.text)
-                .font(isLatest ? .body : .callout)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.orange.opacity(isLatest ? 0.14 : 0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.orange.opacity(isLatest ? 0.6 : 0.2), lineWidth: 1)
+            )
+            .opacity(isLatest ? 1 : 0.65)
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(isLatest ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
-        )
-        .opacity(isLatest ? 1 : 0.7)
+    }
+}
+
+private struct ReviewCard: View {
+    let text: String
+    let isThinking: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Розбір дзвінка", systemImage: "list.bullet.clipboard")
+                .font(.callout.bold())
+            Text(text.isEmpty && isThinking ? "Аналізую розмову…" : text)
+                .textSelection(.enabled)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.1)))
     }
 }

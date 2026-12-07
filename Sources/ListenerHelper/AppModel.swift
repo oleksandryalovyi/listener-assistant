@@ -1,10 +1,32 @@
-import Foundation
+import AppKit
 import AVFoundation
+import Foundation
+import UniformTypeIdentifiers
 
 struct Hint: Identifiable {
     let id = UUID()
     var text: String
     var isReview = false
+    let date = Date()
+}
+
+/// Елемент стрічки чату: репліка або підказка.
+enum ChatItem: Identifiable {
+    case utterance(Utterance)
+    case hint(Hint)
+
+    var id: UUID {
+        switch self {
+        case .utterance(let u): u.id
+        case .hint(let h): h.id
+        }
+    }
+    var date: Date {
+        switch self {
+        case .utterance(let u): u.date
+        case .hint(let h): h.date
+        }
+    }
 }
 
 @MainActor
@@ -12,7 +34,7 @@ final class AppModel: ObservableObject {
     enum Mode { case idle, session, test }
 
     @Published var utterances: [Utterance] = []
-    @Published var hints: [Hint] = []          // найновіша — перша
+    @Published var hints: [Hint] = []          // у хронологічному порядку
     @Published var status = "Готово до старту"
     @Published private(set) var mode: Mode = .idle
     @Published var isStarting = false
@@ -231,7 +253,7 @@ final class AppModel: ObservableObject {
         llmTask?.cancel()
         let provider = settings.makeProvider()
         let hint = Hint(text: "", isReview: isReview)
-        hints.insert(hint, at: 0)
+        hints.append(hint)
         isThinking = true
 
         llmTask = Task {
@@ -256,7 +278,6 @@ final class AppModel: ObservableObject {
             }
             if !Task.isCancelled { isThinking = false }
         }
-        if hints.count > 30 { hints.removeLast(hints.count - 30) }
     }
 
     private func update(_ id: UUID, _ text: String) {
@@ -277,21 +298,68 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - Збереження
+    // MARK: - Стрічка і збереження
 
+    /// Репліки й підказки разом, у порядку появи.
+    var timeline: [ChatItem] {
+        (utterances.map(ChatItem.utterance) + hints.map(ChatItem.hint)).sorted { $0.date < $1.date }
+    }
+
+    func markdown() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let tf = DateFormatter()
+        tf.dateFormat = "HH:mm:ss"
+        var md = "# Розмова \(df.string(from: utterances.first?.date ?? Date()))\n\n"
+        md += "Сценарій: \(settings.scenario.title) · мова: \(Language.title(for: settings.conversationLanguage))\n\n"
+        for item in timeline {
+            switch item {
+            case .utterance(let u):
+                md += "**\(tf.string(from: u.date)) \(u.speaker.label):** \(u.text)\n\n"
+            case .hint(let h) where h.isReview:
+                md += "---\n\n## Розбір дзвінка\n\n\(h.text)\n\n"
+            case .hint(let h):
+                let p = Coach.parseHint(h.text)
+                md += "> 💡 \(p.meta)"
+                if !p.example.isEmpty { md += "  \n> 🗣 \(p.example)" }
+                md += "\n\n"
+            }
+        }
+        return md
+    }
+
+    private static var fileStamp: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd_HH-mm"
+        return f.string(from: Date())
+    }
+
+    /// Діалог «Зберегти як…».
+    func saveAs() {
+        guard !utterances.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = "Розмова \(Self.fileStamp).md"
+        panel.canCreateDirectories = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try markdown().write(to: url, atomically: true, encoding: .utf8)
+            status = "Збережено: \(url.lastPathComponent)"
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            status = "Не вдалося зберегти: \(error.localizedDescription)"
+        }
+    }
+
+    /// Автозбереження після «Стоп» (на випадок, якщо забудеш зберегти вручну).
     private func saveTranscript() {
         guard !utterances.isEmpty else { return }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ListenerHelper", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd_HH-mm"
-        let tf = DateFormatter()
-        tf.dateFormat = "HH:mm:ss"
-        var md = "# Розмова \(f.string(from: Date()))\n\n"
-        for u in utterances { md += "**\(tf.string(from: u.date)) \(u.speaker.label):** \(u.text)\n\n" }
-        let url = dir.appendingPathComponent("\(f.string(from: Date())).md")
-        try? md.write(to: url, atomically: true, encoding: .utf8)
-        status = "Зупинено. Транскрипт: ~/Documents/ListenerHelper/\(url.lastPathComponent)"
+        let url = dir.appendingPathComponent("\(Self.fileStamp).md")
+        try? markdown().write(to: url, atomically: true, encoding: .utf8)
+        status = "Зупинено. Автозбережено в ~/Documents/ListenerHelper/\(url.lastPathComponent)"
     }
 }
