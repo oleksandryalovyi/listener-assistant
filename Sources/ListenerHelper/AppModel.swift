@@ -1,0 +1,297 @@
+import Foundation
+import AVFoundation
+
+struct Hint: Identifiable {
+    let id = UUID()
+    var text: String
+    var isReview = false
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    enum Mode { case idle, session, test }
+
+    @Published var utterances: [Utterance] = []
+    @Published var hints: [Hint] = []          // найновіша — перша
+    @Published var status = "Готово до старту"
+    @Published private(set) var mode: Mode = .idle
+    @Published var isStarting = false
+    @Published var isThinking = false
+    @Published var micLevel: Float = 0
+    @Published var systemLevel: Float = 0
+    @Published var micDeviceName = ""
+    @Published var systemAudioOK = false
+    @Published var systemAudioError = ""
+
+    // Результати перевірки звуку
+    @Published var testMicPhrases = 0
+    @Published var testSystemPhrases = 0
+    @Published var testMicText = ""
+    @Published var testSystemText = ""
+
+    var isRunning: Bool { mode == .session }
+    var isTesting: Bool { mode == .test }
+
+    let settings: AppSettings
+    private let transcriber = Transcriber()
+    private var mic: MicCapture?
+    private var system: SystemAudioCapture?
+    private var micSegmenter: Segmenter?
+    private var systemSegmenter: Segmenter?
+    private var llmTask: Task<Void, Never>?
+    private var levelTimer: Timer?
+
+    static let systemThreshold: Float = 0.004
+
+    init(settings: AppSettings) {
+        self.settings = settings
+    }
+
+    // MARK: - Старт / стоп
+
+    func toggle() {
+        if mode == .session {
+            stop()
+        } else {
+            Task { await start(.session) }
+        }
+    }
+
+    func toggleTest() {
+        if mode == .test {
+            stop()
+        } else {
+            Task { await start(.test) }
+        }
+    }
+
+    func start(_ newMode: Mode) async {
+        guard newMode != .idle, !isStarting else { return }
+        if mode != .idle { stop() }
+        isStarting = true
+        defer { isStarting = false }
+
+        if newMode == .test {
+            testMicPhrases = 0
+            testSystemPhrases = 0
+            testMicText = ""
+            testSystemText = ""
+        }
+
+        status = "Запит доступу до мікрофона…"
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            status = "Немає доступу до мікрофона (Системні налаштування → Приватність)"
+            return
+        }
+
+        status = "Завантажую Whisper «\(settings.whisperModel)» (перший раз може бути довго)…"
+        do {
+            try await transcriber.load(model: settings.whisperModel)
+        } catch {
+            status = "Whisper: \(error.localizedDescription)"
+            return
+        }
+
+        // Мікрофон = я
+        let micSeg = Segmenter(threshold: Float(settings.micThreshold))
+        let m = MicCapture(deviceUID: settings.micDeviceUID, voiceProcessing: settings.echoCancellation)
+        m.onSamples = { [weak self] samples in
+            for chunk in micSeg.feed(samples) {
+                Task { @MainActor in self?.handle(chunk, from: .me) }
+            }
+        }
+        m.onEvent = { [weak self, weak m] text in
+            Task { @MainActor in
+                self?.status = text
+                self?.micDeviceName = m?.deviceName ?? ""
+            }
+        }
+        do {
+            try m.start()
+        } catch {
+            status = "Мікрофон: \(error.localizedDescription)"
+            return
+        }
+        mic = m
+        micSegmenter = micSeg
+        micDeviceName = m.deviceName
+
+        // Системний звук = співрозмовник
+        let sysSeg = Segmenter(threshold: Self.systemThreshold)
+        let s = SystemAudioCapture()
+        s.onSamples = { [weak self] samples in
+            for chunk in sysSeg.feed(samples) {
+                Task { @MainActor in self?.handle(chunk, from: .them) }
+            }
+        }
+        s.onError = { [weak self] error in
+            Task { @MainActor in
+                self?.systemAudioOK = false
+                self?.status = "Системний звук зупинився: \(error.localizedDescription)"
+            }
+        }
+        do {
+            try await s.start()
+            system = s
+            systemSegmenter = sysSeg
+            systemAudioOK = true
+            systemAudioError = ""
+        } catch {
+            systemAudioOK = false
+            systemAudioError = error.localizedDescription
+        }
+
+        mode = newMode
+        if !systemAudioOK {
+            status = "Чую лише мікрофон. Дай дозвіл «Запис екрана й системного аудіо» і перезапусти програму."
+        } else {
+            status = newMode == .test ? "Перевірка: говори і ввімкни будь-яке відео" : "Слухаю… (мікрофон: \(micDeviceName))"
+        }
+
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickLevels() }
+        }
+    }
+
+    private func tickLevels() {
+        micSegmenter?.threshold = Float(settings.micThreshold)
+        // плавне спадання, щоб індикатор не «блимав»
+        micLevel = max(micSegmenter?.takePeak() ?? 0, micLevel * 0.6)
+        systemLevel = max(systemSegmenter?.takePeak() ?? 0, systemLevel * 0.6)
+    }
+
+    func stop() {
+        let wasSession = mode == .session
+        levelTimer?.invalidate()
+        levelTimer = nil
+        mic?.stop()
+        if wasSession {
+            if let chunk = micSegmenter?.flush() { handle(chunk, from: .me) }
+            if let chunk = systemSegmenter?.flush() { handle(chunk, from: .them) }
+        }
+        let s = system
+        Task { await s?.stop() }
+        mic = nil
+        system = nil
+        micSegmenter = nil
+        systemSegmenter = nil
+        mode = .idle
+        micLevel = 0
+        systemLevel = 0
+        status = "Зупинено"
+        if wasSession { saveTranscript() }
+    }
+
+    func clear() {
+        llmTask?.cancel()
+        utterances = []
+        hints = []
+    }
+
+    // MARK: - Транскрипція
+
+    private func handle(_ chunk: [Float], from speaker: Speaker) {
+        let language = settings.conversationLanguage
+        let isTest = mode == .test
+        if isTest {
+            if speaker == .me { testMicPhrases += 1 } else { testSystemPhrases += 1 }
+        }
+        Task {
+            do {
+                let text = try await transcriber.transcribe(chunk, language: language)
+                if isTest {
+                    let shown = text.isEmpty ? "(фразу почуто, але текст не розпізнано)" : text
+                    if speaker == .me { testMicText = shown } else { testSystemText = shown }
+                    return
+                }
+                guard !text.isEmpty else { return }
+                utterances.append(Utterance(speaker: speaker, text: text))
+                if speaker == .them && settings.autoHints { requestHint() }
+            } catch {
+                status = "Розпізнавання: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - LLM
+
+    func requestHint() {
+        guard !utterances.isEmpty else { return }
+        let (system, messages) = Coach.hint(settings: settings, utterances: Array(utterances.suffix(20)))
+        run(system: system, messages: messages, isReview: false)
+    }
+
+    func reviewCall() {
+        guard !utterances.isEmpty else { return }
+        let (system, messages) = Coach.review(settings: settings, utterances: utterances)
+        run(system: system, messages: messages, isReview: true)
+    }
+
+    private func run(system: String, messages: [ChatMessage], isReview: Bool) {
+        llmTask?.cancel()
+        let provider = settings.makeProvider()
+        let hint = Hint(text: "", isReview: isReview)
+        hints.insert(hint, at: 0)
+        isThinking = true
+
+        llmTask = Task {
+            var text = ""
+            do {
+                for try await piece in provider.stream(system: system, messages: messages) {
+                    text += piece
+                    update(hint.id, text)
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed == "—" || trimmed == "-" {
+                    hints.removeAll { $0.id == hint.id }   // моделі нічого сказати
+                }
+            } catch is CancellationError {
+                if text.isEmpty { hints.removeAll { $0.id == hint.id } }
+            } catch {
+                if Task.isCancelled {
+                    if text.isEmpty { hints.removeAll { $0.id == hint.id } }
+                } else {
+                    update(hint.id, "⚠️ \(error.localizedDescription)")
+                }
+            }
+            if !Task.isCancelled { isThinking = false }
+        }
+        if hints.count > 30 { hints.removeLast(hints.count - 30) }
+    }
+
+    private func update(_ id: UUID, _ text: String) {
+        if let i = hints.firstIndex(where: { $0.id == id }) { hints[i].text = text }
+    }
+
+    /// Перевірка з'єднання з LLM з налаштувань.
+    func testProvider() async -> String {
+        var out = ""
+        do {
+            for try await piece in settings.makeProvider().stream(
+                system: "Відповідай одним коротким реченням.",
+                messages: [ChatMessage(role: .user, content: "Скажи «привіт» мовою: \(settings.hintLanguageName).")]
+            ) { out += piece }
+            return "✅ " + out.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            return "⚠️ " + error.localizedDescription
+        }
+    }
+
+    // MARK: - Збереження
+
+    private func saveTranscript() {
+        guard !utterances.isEmpty else { return }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ListenerHelper", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd_HH-mm"
+        let tf = DateFormatter()
+        tf.dateFormat = "HH:mm:ss"
+        var md = "# Розмова \(f.string(from: Date()))\n\n"
+        for u in utterances { md += "**\(tf.string(from: u.date)) \(u.speaker.label):** \(u.text)\n\n" }
+        let url = dir.appendingPathComponent("\(f.string(from: Date())).md")
+        try? md.write(to: url, atomically: true, encoding: .utf8)
+        status = "Зупинено. Транскрипт: ~/Documents/ListenerHelper/\(url.lastPathComponent)"
+    }
+}
