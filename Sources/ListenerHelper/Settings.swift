@@ -61,7 +61,7 @@ enum ProviderKind: String, CaseIterable, Identifiable {
 }
 
 enum Scenario: String, CaseIterable, Identifiable {
-    case interview, sales, negotiation, language, free
+    case interview, sales, negotiation, language, free, medical
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -70,6 +70,7 @@ enum Scenario: String, CaseIterable, Identifiable {
         case .negotiation: "Переговори"
         case .language: "Мовна практика"
         case .free: "Вільна розмова"
+        case .medical: "Прийом пацієнта (для лікаря)"
         }
     }
     var prompt: String {
@@ -84,8 +85,15 @@ enum Scenario: String, CaseIterable, Identifiable {
             "Користувач практикує іноземну мову. Виправляй його граматичні й лексичні помилки, пропонуй природніші формулювання і як підтримати розмову."
         case .free:
             "Звичайна розмова. Підказуй, як підтримати діалог, що уточнити і як краще сформулювати думку."
+        case .medical:
+            "Прийом пацієнта у сімейного лікаря."
         }
     }
+
+    /// Лікар і пацієнт говорять в один мікрофон — системний звук не потрібен.
+    var micOnly: Bool { self == .medical }
+    /// Підказки лише за запитом (кнопка 💡 / ⌘↩), без автоматичних.
+    var manualHintsOnly: Bool { self == .medical }
 }
 
 struct Language: Identifiable, Hashable {

@@ -83,7 +83,7 @@ struct ContentView: View {
 
     private var footer: some View {
         HStack {
-            Button("Розбір дзвінка") { model.reviewCall() }
+            Button(model.reviewTitle) { model.reviewCall() }
                 .disabled(model.utterances.isEmpty)
             Spacer()
             Button {
@@ -156,6 +156,16 @@ private struct ChatTimeline: View {
         case .utterance(let u) where u.speaker == .them:
             pinnedHint = nil
             withAnimation { proxy.scrollTo(bottomID, anchor: .bottom) }
+        case .utterance(let u) where u.speaker == .room:
+            // Прийом: співрозмовника як окремого джерела немає, тож підказку
+            // тримаємо вгорі 45 с, далі стрічка знову йде за розмовою
+            if let pinned = pinnedHint, let h = model.hints.first(where: { $0.id == pinned }),
+               Date().timeIntervalSince(h.date) > 45 {
+                pinnedHint = nil
+            }
+            if pinnedHint == nil {
+                withAnimation { proxy.scrollTo(bottomID, anchor: .bottom) }
+            }
         case .utterance:
             // Я говорю: якщо є підказка — не рухаємо її
             if pinnedHint == nil {
@@ -170,7 +180,15 @@ private struct ChatTimeline: View {
         case .utterance(let u):
             Bubble(utterance: u)
         case .hint(let h) where h.isReview:
-            ReviewCard(text: h.text, isThinking: model.isThinking && h.id == model.hints.last?.id)
+            InfoCard(title: model.reviewTitle, icon: "list.bullet.clipboard", text: h.text,
+                     isThinking: model.isThinking && h.id == model.hints.last?.id)
+        case .hint(let h) where h.isClinical:
+            HStack {
+                Spacer(minLength: 24)
+                InfoCard(title: "Клінічна підказка", icon: "stethoscope", text: h.text,
+                         isThinking: model.isThinking && h.id == model.hints.last?.id,
+                         tint: h.id == latestHint ? .orange : .secondary)
+            }
         case .hint(let h):
             HintBubble(hint: h, isLatest: h.id == latestHint,
                        isThinking: model.isThinking && h.id == model.hints.last?.id)
@@ -180,7 +198,7 @@ private struct ChatTimeline: View {
 
 private struct Bubble: View {
     let utterance: Utterance
-    private var isMe: Bool { utterance.speaker == .me }
+    private var isMe: Bool { utterance.speaker == .me }  // .them і .room — зліва
 
     var body: some View {
         HStack {
@@ -239,19 +257,24 @@ private struct HintBubble: View {
     }
 }
 
-private struct ReviewCard: View {
+private struct InfoCard: View {
+    let title: String
+    let icon: String
     let text: String
     let isThinking: Bool
+    var tint: Color = .secondary
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Розбір дзвінка", systemImage: "list.bullet.clipboard")
+            Label(title, systemImage: icon)
                 .font(.callout.bold())
-            Text(text.isEmpty && isThinking ? "Аналізую розмову…" : text)
+                .foregroundStyle(tint == .secondary ? Color.primary : tint)
+            Text(text.isEmpty && isThinking ? "Аналізую…" : text)
                 .textSelection(.enabled)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.1)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(tint.opacity(0.1)))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(tint == .secondary ? 0 : 0.5), lineWidth: 1))
     }
 }

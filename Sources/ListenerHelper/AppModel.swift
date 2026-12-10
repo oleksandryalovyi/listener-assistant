@@ -7,6 +7,8 @@ struct Hint: Identifiable {
     let id = UUID()
     var text: String
     var isReview = false
+    /// Клінічна підказка (сценарій «Прийом пацієнта») — показується цілим текстом.
+    var isClinical = false
     let date = Date()
 }
 
@@ -115,11 +117,13 @@ final class AppModel: ObservableObject {
         }
 
         // Мікрофон = я
+        let micOnly = newMode == .session && settings.scenario.micOnly
+        let micSpeaker: Speaker = micOnly ? .room : .me
         let micSeg = Segmenter(threshold: Float(settings.micThreshold))
         let m = MicCapture(deviceUID: settings.micDeviceUID, voiceProcessing: settings.echoCancellation)
         m.onSamples = { [weak self] samples in
             for chunk in micSeg.feed(samples) {
-                Task { @MainActor in self?.handle(chunk, from: .me) }
+                Task { @MainActor in self?.handle(chunk, from: micSpeaker) }
             }
         }
         m.onEvent = { [weak self, weak m] text in
@@ -138,33 +142,37 @@ final class AppModel: ObservableObject {
         micSegmenter = micSeg
         micDeviceName = m.deviceName
 
-        // Системний звук = співрозмовник
-        let sysSeg = Segmenter(threshold: Self.systemThreshold)
-        let s = SystemAudioCapture()
-        s.onSamples = { [weak self] samples in
-            for chunk in sysSeg.feed(samples) {
-                Task { @MainActor in self?.handle(chunk, from: .them) }
+        // Системний звук = співрозмовник (не потрібен у режимі «тільки мікрофон»)
+        if !micOnly {
+            let sysSeg = Segmenter(threshold: Self.systemThreshold)
+            let s = SystemAudioCapture()
+            s.onSamples = { [weak self] samples in
+                for chunk in sysSeg.feed(samples) {
+                    Task { @MainActor in self?.handle(chunk, from: .them) }
+                }
             }
-        }
-        s.onError = { [weak self] error in
-            Task { @MainActor in
-                self?.systemAudioOK = false
-                self?.status = "Системний звук зупинився: \(error.localizedDescription)"
+            s.onError = { [weak self] error in
+                Task { @MainActor in
+                    self?.systemAudioOK = false
+                    self?.status = "Системний звук зупинився: \(error.localizedDescription)"
+                }
             }
-        }
-        do {
-            try await s.start()
-            system = s
-            systemSegmenter = sysSeg
-            systemAudioOK = true
-            systemAudioError = ""
-        } catch {
-            systemAudioOK = false
-            systemAudioError = error.localizedDescription
+            do {
+                try await s.start()
+                system = s
+                systemSegmenter = sysSeg
+                systemAudioOK = true
+                systemAudioError = ""
+            } catch {
+                systemAudioOK = false
+                systemAudioError = error.localizedDescription
+            }
         }
 
         mode = newMode
-        if !systemAudioOK {
+        if micOnly {
+            status = "Слухаю тільки мікрофон (\(micDeviceName)). Підказка — кнопкою 💡 або ⌘↩"
+        } else if !systemAudioOK {
             status = "Чую лише мікрофон. Дай дозвіл «Запис екрана й системного аудіо» і перезапусти програму."
         } else {
             status = newMode == .test ? "Перевірка: говори і ввімкни будь-яке відео" : "Слухаю… (мікрофон: \(micDeviceName))"
@@ -216,19 +224,19 @@ final class AppModel: ObservableObject {
         let language = settings.conversationLanguage
         let isTest = mode == .test
         if isTest {
-            if speaker == .me { testMicPhrases += 1 } else { testSystemPhrases += 1 }
+            if speaker == .them { testSystemPhrases += 1 } else { testMicPhrases += 1 }
         }
         Task {
             do {
                 let text = try await transcriber.transcribe(chunk, language: language)
                 if isTest {
                     let shown = text.isEmpty ? "(фразу почуто, але текст не розпізнано)" : text
-                    if speaker == .me { testMicText = shown } else { testSystemText = shown }
+                    if speaker == .them { testSystemText = shown } else { testMicText = shown }
                     return
                 }
                 guard !text.isEmpty else { return }
                 utterances.append(Utterance(speaker: speaker, text: text))
-                if speaker == .them && settings.autoHints { requestHint() }
+                if speaker == .them && settings.autoHints && !settings.scenario.manualHintsOnly { requestHint() }
             } catch {
                 status = "Розпізнавання: \(error.localizedDescription)"
             }
@@ -239,20 +247,30 @@ final class AppModel: ObservableObject {
 
     func requestHint() {
         guard !utterances.isEmpty else { return }
-        let (system, messages) = Coach.hint(settings: settings, utterances: Array(utterances.suffix(20)))
-        run(system: system, messages: messages, isReview: false)
+        if settings.scenario == .medical {
+            // Для клінічної підказки важливий увесь прийом, а не лише останні репліки
+            let (system, messages) = Coach.clinical(settings: settings, utterances: Array(utterances.suffix(300)))
+            run(system: system, messages: messages, isReview: false, isClinical: true)
+        } else {
+            let (system, messages) = Coach.hint(settings: settings, utterances: Array(utterances.suffix(20)))
+            run(system: system, messages: messages, isReview: false)
+        }
     }
 
     func reviewCall() {
         guard !utterances.isEmpty else { return }
-        let (system, messages) = Coach.review(settings: settings, utterances: utterances)
+        let (system, messages) = settings.scenario == .medical
+            ? Coach.visitSummary(settings: settings, utterances: utterances)
+            : Coach.review(settings: settings, utterances: utterances)
         run(system: system, messages: messages, isReview: true)
     }
 
-    private func run(system: String, messages: [ChatMessage], isReview: Bool) {
+    var reviewTitle: String { settings.scenario == .medical ? "Підсумок прийому" : "Розбір дзвінка" }
+
+    private func run(system: String, messages: [ChatMessage], isReview: Bool, isClinical: Bool = false) {
         llmTask?.cancel()
         let provider = settings.makeProvider()
-        let hint = Hint(text: "", isReview: isReview)
+        let hint = Hint(text: "", isReview: isReview, isClinical: isClinical)
         hints.append(hint)
         isThinking = true
 
@@ -317,7 +335,9 @@ final class AppModel: ObservableObject {
             case .utterance(let u):
                 md += "**\(tf.string(from: u.date)) \(u.speaker.label):** \(u.text)\n\n"
             case .hint(let h) where h.isReview:
-                md += "---\n\n## Розбір дзвінка\n\n\(h.text)\n\n"
+                md += "---\n\n## \(reviewTitle)\n\n\(h.text)\n\n"
+            case .hint(let h) where h.isClinical:
+                md += "### 🩺 Клінічна підказка (\(tf.string(from: h.date)))\n\n\(h.text)\n\n"
             case .hint(let h):
                 let p = Coach.parseHint(h.text)
                 md += "> 💡 \(p.meta)"

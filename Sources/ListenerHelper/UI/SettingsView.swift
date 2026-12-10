@@ -32,7 +32,17 @@ struct SettingsView: View {
                         .font(.callout)
                         .frame(minHeight: 60, maxHeight: 120)
                 }
-                Toggle("Автопідказки після реплік співрозмовника", isOn: $settings.autoHints)
+                if settings.scenario.micOnly {
+                    Text("Режим прийому: записується тільки мікрофон (лікар і пацієнт разом), підказки — лише кнопкою 💡 або ⌘↩. «Розбір» складає підсумок прийому у форматі SOAP. У контекст вище можна вписати вік, хронічні хвороби, алергії пацієнта.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if ProviderKind.remote.contains(settings.provider) {
+                        Label("Обрано хмарну модель: транскрипт прийому піде на сервер провайдера. Для реальних пацієнтів — лише з їхньої згоди і з дотриманням законодавства про медичні дані; не називай ПІБ та інші ідентифікатори. Найбезпечніше — локальна модель.",
+                              systemImage: "lock.trianglebadge.exclamationmark")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                } else {
+                    Toggle("Автопідказки після реплік співрозмовника", isOn: $settings.autoHints)
+                }
             }
 
             Section("Розпізнавання мови (Whisper, локально)") {

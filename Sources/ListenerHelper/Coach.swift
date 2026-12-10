@@ -2,7 +2,15 @@ import Foundation
 
 enum Speaker: String {
     case me, them
-    var label: String { self == .me ? "Я" : "Співрозмовник" }
+    /// Режим «тільки мікрофон»: усі, хто в кімнаті (лікар і пацієнт), без розділення.
+    case room
+    var label: String {
+        switch self {
+        case .me: "Я"
+        case .them: "Співрозмовник"
+        case .room: "Прийом"
+        }
+    }
 }
 
 struct Utterance: Identifiable {
@@ -72,6 +80,53 @@ enum Coach {
         }
         return (meta.joined(separator: " "), example.joined(separator: " ")
             .trimmingCharacters(in: CharacterSet(charactersIn: "«»\"„“")))
+    }
+
+    // MARK: - Прийом пацієнта
+
+    private static func clinicalBase(_ s: AppSettings) -> String {
+        var text = """
+        Ти — асистент для сімейного лікаря під час прийому. Користувач — ліцензований лікар; \
+        твої відповіді — допоміжні клінічні міркування для нього, остаточні рішення приймає лікар.
+        Транскрипт записаний одним мікрофоном: у ньому змішані репліки лікаря і пацієнта без позначки, хто говорить, \
+        і можливі помилки автоматичного розпізнавання (особливо в назвах препаратів і симптомів) — враховуй це.
+        Спирайся на доказову медицину і чинні клінічні протоколи.
+        Пиши мовою: \(s.hintLanguageName). Стисло, без вступів і загальних застережень.
+        """
+        let ctx = s.extraContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ctx.isEmpty { text += "\n\nДодаткові дані про пацієнта від лікаря:\n\(ctx)" }
+        return text
+    }
+
+    static func clinical(settings s: AppSettings, utterances: [Utterance]) -> (String, [ChatMessage]) {
+        let system = clinicalBase(s) + """
+
+
+        Дай клінічну підказку за таким форматом (пропускай розділ, якщо сказати нічого):
+        ⚠️ Червоні прапорці — що треба виключити терміново (лише якщо є підстави).
+        🩺 Ймовірні діагнози — 2–4 варіанти від найімовірнішого, кожен з коротким обґрунтуванням із розмови.
+        🔬 Обстеження й аналізи — що призначити для підтвердження/виключення.
+        💊 Лікування — групи препаратів і приклади діючих речовин зі стандартними дозами для дорослих; \
+        познач, які протипоказання і взаємодії перевірити.
+        ❓ Уточнити в пацієнта — 2–3 найважливіші запитання, яких бракує для діагнозу.
+        Якщо інформації замало для діагнозу — так і скажи і зосередься на запитаннях.
+        """
+        let user = "Транскрипт прийому:\n\(transcript(utterances))\n\nКлінічна підказка:"
+        return (system, [ChatMessage(role: .user, content: user)])
+    }
+
+    static func visitSummary(settings s: AppSettings, utterances: [Utterance]) -> (String, [ChatMessage]) {
+        let system = clinicalBase(s) + """
+
+
+        Прийом завершено. Склади стислий запис для медичної картки у форматі SOAP:
+        S — скарги й анамнез (зі слів пацієнта);
+        O — об'єктивні дані, якщо прозвучали (огляд, показники);
+        A — оцінка: робочий діагноз і диференційні варіанти;
+        P — план: обстеження, лікування, рекомендації, контроль.
+        Не вигадуй даних, яких немає в розмові — позначай «не зазначено».
+        """
+        return (system, [ChatMessage(role: .user, content: "Транскрипт прийому:\n\(transcript(utterances))")])
     }
 
     static func review(settings s: AppSettings, utterances: [Utterance]) -> (String, [ChatMessage]) {
