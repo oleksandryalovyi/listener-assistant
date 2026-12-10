@@ -64,6 +64,9 @@ final class AppModel: ObservableObject {
     private var systemSegmenter: Segmenter?
     private var llmTask: Task<Void, Never>?
     private var levelTimer: Timer?
+    private var hintTask: Task<Void, Never>?
+    /// Коли востаннє було чути голос (мікрофон або системний звук).
+    private var lastVoiceAt = Date.distantPast
 
     static let systemThreshold: Float = 0.004
 
@@ -185,15 +188,19 @@ final class AppModel: ObservableObject {
 
     private func tickLevels() {
         micSegmenter?.threshold = Float(settings.micThreshold)
+        let micPeak = micSegmenter?.takePeak() ?? 0
+        let systemPeak = systemSegmenter?.takePeak() ?? 0
+        if micPeak > Float(settings.micThreshold) || systemPeak > Self.systemThreshold { lastVoiceAt = Date() }
         // плавне спадання, щоб індикатор не «блимав»
-        micLevel = max(micSegmenter?.takePeak() ?? 0, micLevel * 0.6)
-        systemLevel = max(systemSegmenter?.takePeak() ?? 0, systemLevel * 0.6)
+        micLevel = max(micPeak, micLevel * 0.6)
+        systemLevel = max(systemPeak, systemLevel * 0.6)
     }
 
     func stop() {
         let wasSession = mode == .session
         levelTimer?.invalidate()
         levelTimer = nil
+        hintTask?.cancel()
         mic?.stop()
         if wasSession {
             if let chunk = micSegmenter?.flush() { handle(chunk, from: .me) }
@@ -213,6 +220,7 @@ final class AppModel: ObservableObject {
     }
 
     func clear() {
+        hintTask?.cancel()
         llmTask?.cancel()
         utterances = []
         hints = []
@@ -236,7 +244,9 @@ final class AppModel: ObservableObject {
                 }
                 guard !text.isEmpty else { return }
                 utterances.append(Utterance(speaker: speaker, text: text))
-                if speaker == .them && settings.autoHints && !settings.scenario.manualHintsOnly { requestHint() }
+                // Нова репліка робить попередню підказку, що ще чекає, неактуальною
+                hintTask?.cancel()
+                if speaker == .them && settings.autoHints && !settings.scenario.manualHintsOnly { scheduleHint() }
             } catch {
                 status = "Розпізнавання: \(error.localizedDescription)"
             }
@@ -245,8 +255,25 @@ final class AppModel: ObservableObject {
 
     // MARK: - LLM
 
+    /// Автопідказка: чекаємо, поки всі помовчать `hintDelay` секунд, щоб не перебивати,
+    /// поки людина ще договорює. Якщо хтось заговорив — відлік починається заново.
+    /// Якщо за цей час з'явилась нова репліка (твоя відповідь) — підказку скасовано.
+    private func scheduleHint() {
+        hintTask?.cancel()
+        hintTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                let remaining = self.settings.hintDelay - Date().timeIntervalSince(self.lastVoiceAt)
+                if remaining <= 0 { break }
+                try? await Task.sleep(nanoseconds: UInt64(min(remaining, 0.5) * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled, self.mode == .session else { return }
+            self.requestHint()
+        }
+    }
+
     func requestHint() {
         guard !utterances.isEmpty else { return }
+        hintTask?.cancel()
         if settings.scenario == .medical {
             // Для клінічної підказки важливий увесь прийом, а не лише останні репліки
             let (system, messages) = Coach.clinical(settings: settings, utterances: Array(utterances.suffix(300)))
@@ -340,9 +367,10 @@ final class AppModel: ObservableObject {
                 md += "### 🩺 Клінічна підказка (\(tf.string(from: h.date)))\n\n\(h.text)\n\n"
             case .hint(let h):
                 let p = Coach.parseHint(h.text)
-                md += "> 💡 \(p.meta)"
-                if !p.example.isEmpty { md += "  \n> 🗣 \(p.example)" }
-                md += "\n\n"
+                var lines: [String] = []
+                if !p.keywords.isEmpty { lines.append("> 🔑 \(p.keywords)") }
+                if !p.example.isEmpty { lines.append("> 🗣 \(p.example)") }
+                md += lines.joined(separator: "  \n") + "\n\n"
             }
         }
         return md

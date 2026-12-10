@@ -42,6 +42,15 @@ struct SettingsView: View {
                     }
                 } else {
                     Toggle("Автопідказки після реплік співрозмовника", isOn: $settings.autoHints)
+                    if settings.autoHints {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(format: "Пауза перед підказкою: %.1f с", settings.hintDelay))
+                                .font(.caption)
+                            Slider(value: $settings.hintDelay, in: 1...6, step: 0.5)
+                            Text("Підказка прийде, коли всі помовчать цей час. Якщо хтось знову заговорить — відлік почнеться заново.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
 

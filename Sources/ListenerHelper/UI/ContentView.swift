@@ -217,6 +217,7 @@ private struct Bubble: View {
     }
 }
 
+/// Компактна підказка справа: ключові слова жирним, нижче — приклад відповіді.
 private struct HintBubble: View {
     let hint: Hint
     let isLatest: Bool
@@ -225,32 +226,33 @@ private struct HintBubble: View {
     var body: some View {
         let parsed = Coach.parseHint(hint.text)
         HStack {
-            Spacer(minLength: 24)
-            VStack(alignment: .leading, spacing: 5) {
+            Spacer(minLength: 56)
+            VStack(alignment: .leading, spacing: 3) {
                 if hint.text.isEmpty {
-                    Text(isThinking ? "💡 думаю…" : "💡").foregroundStyle(.secondary)
+                    Text(isThinking ? "…" : "").foregroundStyle(.secondary)
                 }
-                if !parsed.meta.isEmpty {
-                    Label(parsed.meta, systemImage: "lightbulb.fill")
-                        .font(.callout.weight(.semibold))
+                if !parsed.keywords.isEmpty {
+                    Text(parsed.keywords)
+                        .font((isLatest ? Font.callout : Font.caption).weight(.bold))
                         .foregroundStyle(.orange)
                 }
                 if !parsed.example.isEmpty {
-                    Text("«\(parsed.example)»")
-                        .font(isLatest ? .body : .callout)
-                        .italic()
+                    Text(parsed.example)
+                        .font(isLatest ? .callout : .caption)
                 }
             }
             .textSelection(.enabled)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: 270, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(Color.orange.opacity(isLatest ? 0.14 : 0.06))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.orange.opacity(isLatest ? 0.6 : 0.2), lineWidth: 1)
+                    .strokeBorder(Color.orange.opacity(isLatest ? 0.55 : 0.2), lineWidth: 1)
             )
             .opacity(isLatest ? 1 : 0.65)
         }

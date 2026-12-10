@@ -76,7 +76,7 @@ enum Scenario: String, CaseIterable, Identifiable {
     var prompt: String {
         switch self {
         case .interview:
-            "Користувач проходить співбесіду як кандидат. Допомагай структурувати відповіді (STAR), нагадуй про конкретні приклади й цифри, підказуй уточнювальні запитання до інтерв'юера."
+            "Користувач проходить співбесіду як кандидат. Допомагай будувати відповідь за схемою «ситуація → що зробив → результат», нагадуй про конкретні приклади й цифри, підказуй уточнювальні запитання до інтерв'юера."
         case .sales:
             "Користувач веде продаж. Допомагай виявляти потреби, відпрацьовувати заперечення, не тиснути і вести до наступного кроку."
         case .negotiation:
@@ -126,6 +126,8 @@ final class AppSettings: ObservableObject {
     @Published var scenario: Scenario { didSet { d.set(scenario.rawValue, forKey: "scenario") } }
     @Published var extraContext: String { didSet { d.set(extraContext, forKey: "extraContext") } }
     @Published var autoHints: Bool { didSet { d.set(autoHints, forKey: "autoHints") } }
+    /// Скільки секунд має бути тихо (в обох джерелах), перш ніж прийде автопідказка.
+    @Published var hintDelay: Double { didSet { d.set(hintDelay, forKey: "hintDelay") } }
 
     // Розпізнавання
     @Published var whisperModel: String { didSet { d.set(whisperModel, forKey: "whisperModel") } }
@@ -158,6 +160,7 @@ final class AppSettings: ObservableObject {
         scenario = Scenario(rawValue: d.string(forKey: "scenario") ?? "") ?? .interview
         extraContext = d.string(forKey: "extraContext") ?? ""
         autoHints = d.object(forKey: "autoHints") as? Bool ?? true
+        hintDelay = d.object(forKey: "hintDelay") as? Double ?? 2.5
 
         whisperModel = d.string(forKey: "whisperModel") ?? "large-v3-v20240930_626MB"
         micThreshold = d.object(forKey: "micThreshold") as? Double ?? 0.01

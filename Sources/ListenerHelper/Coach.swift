@@ -48,38 +48,49 @@ enum Coach {
         let system = baseSystem(s) + """
 
 
-        Твоє завдання — підказка в реальному часі, яку користувач прочитає за 2 секунди, поки говорить.
+        Твоє завдання — підказка в реальному часі. Користувач читає її одним поглядом, поки говорить, \
+        тому вона має бути дуже короткою і простою.
         Формат відповіді — рівно два рядки, без вступів і без markdown:
-        💡 <мета-підказка: що зараз важливо зробити або сказати, до 12 слів>
-        🗣 <приклад відповіді від першої особи, 1–3 короткі природні речення, мовою: \(answerLanguage(s))>
+        🔑 <3–4 ключові слова або короткі фрази через « · » — те, що наштовхне на відповідь; мовою: \(s.hintLanguageName)>
+        🗣 <приклад відповіді від першої особи, розгортає ключові слова: 1–2 короткі речення, до 25 слів; мовою: \(answerLanguage(s))>
 
-        Якщо співрозмовник не чекає відповіді і підказка не потрібна — відповідай рівно одним символом «—».
+        Правила:
+        - Пиши простими повсякденними словами, як у розмові. Без складних термінів, канцеляриту й зайвих англіцизмів.
+        - Якщо мова розмови іноземна — використовуй просту лексику (рівень B1), короткі речення, без ідіом.
+        - Ніяких порад на кшталт «спробуй…» чи «варто…»: тільки ключові слова і приклад відповіді.
+        - Якщо співрозмовник не чекає відповіді і підказка не потрібна — відповідай рівно одним символом «—».
         """
         let user = "Останні репліки:\n\(transcript(utterances))\n\nПідказка для мене зараз:"
         return (system, [ChatMessage(role: .user, content: user)])
     }
 
-    /// Розбирає відповідь моделі на мета-підказку і приклад відповіді.
-    /// Якщо модель не дотрималась формату — весь текст іде в `meta`.
-    static func parseHint(_ text: String) -> (meta: String, example: String) {
-        var meta: [String] = []
+    /// Розбирає відповідь моделі на ключові слова і приклад відповіді.
+    /// Якщо модель не дотрималась формату (немає жодної позначки) — весь текст іде в `example`.
+    static func parseHint(_ text: String) -> (keywords: String, example: String) {
+        var keywords: [String] = []
         var example: [String] = []
         var inExample = false
+        var sawMarker = false
         for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
             var line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("🗣") {
                 inExample = true
-                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
-            } else if line.hasPrefix("💡") {
+                sawMarker = true
+                line = String(line.dropFirst())
+            } else if line.hasPrefix("🔑") || line.hasPrefix("💡") {
                 inExample = false
-                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+                sawMarker = true
+                line = String(line.dropFirst())
             }
-            line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FE0F}*: "))
+            line = line.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FE0F}*: ").union(.whitespaces))
             if line.isEmpty { continue }
-            if inExample { example.append(line) } else { meta.append(line) }
+            if inExample { example.append(line) } else { keywords.append(line) }
         }
-        return (meta.joined(separator: " "), example.joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "«»\"„“")))
+        let quotes = CharacterSet(charactersIn: "«»\"„“")
+        if !sawMarker {
+            return ("", text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return (keywords.joined(separator: " "), example.joined(separator: " ").trimmingCharacters(in: quotes))
     }
 
     // MARK: - Прийом пацієнта
