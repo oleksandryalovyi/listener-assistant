@@ -26,11 +26,34 @@ struct SettingsView: View {
                     ForEach(Scenario.allCases) { Text($0.title).tag($0) }
                 }
                 VStack(alignment: .leading) {
-                    Text("Контекст (вакансія, мета дзвінка, про що пам'ятати)")
+                    Text(settings.scenario.micOnly
+                         ? "Дані про пацієнта (вік, хронічні хвороби, алергії)"
+                         : "Контекст дзвінка (вакансія, мета, про що пам'ятати)")
                         .font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $settings.extraContext)
                         .font(.callout)
                         .frame(minHeight: 60, maxHeight: 120)
+                }
+                if !settings.scenario.micOnly {
+                    VStack(alignment: .leading) {
+                        Text("Моє CV / про мене (досвід, проєкти, сильні сторони)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $settings.cvContext)
+                            .font(.callout)
+                            .frame(minHeight: 80, maxHeight: 200)
+                        HStack {
+                            Text("Підказки спиратимуться на це: наприклад, нагадають твій реальний проєкт чи цифру.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(settings.cvContext.count) симв.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if ProviderKind.remote.contains(settings.provider) && !settings.cvContext.isEmpty {
+                            Label("CV надсилається хмарному провайдеру разом із кожним запитом. Прибери телефон, адресу й інші контакти.",
+                                  systemImage: "lock.trianglebadge.exclamationmark")
+                                .font(.caption2).foregroundStyle(.orange)
+                        }
+                    }
                 }
                 if settings.scenario.micOnly {
                     Text("Режим прийому: записується тільки мікрофон (лікар і пацієнт разом), підказки — лише кнопкою 💡 або ⌘↩. «Розбір» складає підсумок прийому у форматі SOAP. У контекст вище можна вписати вік, хронічні хвороби, алергії пацієнта.")

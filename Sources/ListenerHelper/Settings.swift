@@ -125,6 +125,8 @@ final class AppSettings: ObservableObject {
     @Published var hintLanguage: String { didSet { d.set(hintLanguage, forKey: "hintLanguage") } }
     @Published var scenario: Scenario { didSet { d.set(scenario.rawValue, forKey: "scenario") } }
     @Published var extraContext: String { didSet { d.set(extraContext, forKey: "extraContext") } }
+    /// Моє CV / розповідь про себе — окремо від контексту дзвінка (вакансії тощо).
+    @Published var cvContext: String { didSet { d.set(cvContext, forKey: "cvContext") } }
     @Published var autoHints: Bool { didSet { d.set(autoHints, forKey: "autoHints") } }
     /// Скільки секунд має бути тихо (в обох джерелах), перш ніж прийде автопідказка.
     @Published var hintDelay: Double { didSet { d.set(hintDelay, forKey: "hintDelay") } }
@@ -159,6 +161,7 @@ final class AppSettings: ObservableObject {
         hintLanguage = d.string(forKey: "hintLanguage") ?? "uk"
         scenario = Scenario(rawValue: d.string(forKey: "scenario") ?? "") ?? .interview
         extraContext = d.string(forKey: "extraContext") ?? ""
+        cvContext = d.string(forKey: "cvContext") ?? ""
         autoHints = d.object(forKey: "autoHints") as? Bool ?? true
         hintDelay = d.object(forKey: "hintDelay") as? Double ?? 2.5
 

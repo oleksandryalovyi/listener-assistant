@@ -35,7 +35,17 @@ enum Coach {
         Поради й пояснення пиши мовою: \(s.hintLanguageName).
         """
         let ctx = s.extraContext.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ctx.isEmpty { text += "\n\nКонтекст від користувача:\n\(ctx)" }
+        if !ctx.isEmpty { text += "\n\nКонтекст дзвінка:\n\(ctx)" }
+        let cv = s.cvContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cv.isEmpty {
+            text += """
+
+
+            CV / про користувача («Я»). У прикладах відповіді спирайся лише на ці факти \
+            і не вигадуй досвіду, якого тут немає:
+            \(cv)
+            """
+        }
         return text
     }
 
