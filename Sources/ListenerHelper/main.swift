@@ -3,10 +3,8 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: FloatingPanel?
-    private var statusItem: NSStatusItem?
-    private var toggleItem: NSMenuItem?
     private var settings: AppSettings!
     private var model: AppModel!
     private var cancellables = Set<AnyCancellable>()
@@ -18,48 +16,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let panel = FloatingPanel(rootView: ContentView(model: model, settings: settings))
         self.panel = panel
-        installStatusItem()
         settings.$hideFromScreenShare
             .sink { [weak self] hidden in
                 self?.panel?.setHiddenFromScreenCapture(hidden)
-                self?.statusItem?.button?.window?.sharingType = hidden ? .none : .readOnly
             }
             .store(in: &cancellables)
         panel.bringToFront()
     }
 
-    // Закриття вікна не завершує програму — вона лишається в рядку меню.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    // Іконки в рядку меню немає, тож закрите вікно — це вихід з програми
+    // (інакше вона лишилась би запущеною невидимо).
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         panel?.bringToFront()
         return true
     }
-
-    // MARK: - Іконка в рядку меню
-
-    private func installStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "ear", accessibilityDescription: "Listener Helper")
-        let menu = NSMenu()
-        menu.delegate = self
-        menu.addItem(withTitle: "Показати вікно", action: #selector(showPanel), keyEquivalent: "").target = self
-        let toggle = NSMenuItem(title: "Старт", action: #selector(toggleListening), keyEquivalent: "")
-        toggle.target = self
-        menu.addItem(toggle)
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Вийти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.menu = menu
-        toggleItem = toggle
-        statusItem = item
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        toggleItem?.title = model.isRunning ? "Стоп" : "Старт"
-    }
-
-    @objc private func showPanel() { panel?.bringToFront() }
-    @objc private func toggleListening() { model.toggle() }
 
     func applicationWillTerminate(_ notification: Notification) {
         if model.isRunning { model.stop() }
