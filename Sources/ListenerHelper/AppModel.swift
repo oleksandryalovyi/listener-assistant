@@ -46,6 +46,8 @@ final class AppModel: ObservableObject {
     @Published var micDeviceName = ""
     @Published var systemAudioOK = false
     @Published var systemAudioError = ""
+    /// Статистика кешу промпту з останнього запиту до Claude.
+    @Published var cacheNote = ""
 
     // Результати перевірки звуку
     @Published var testMicPhrases = 0
@@ -296,7 +298,9 @@ final class AppModel: ObservableObject {
 
     private func run(system: String, messages: [ChatMessage], isReview: Bool, isClinical: Bool = false) {
         llmTask?.cancel()
-        let provider = settings.makeProvider()
+        let provider = settings.makeProvider(onUsage: { [weak self] usage in
+            Task { @MainActor in self?.cacheNote = usage.note }
+        })
         let hint = Hint(text: "", isReview: isReview, isClinical: isClinical)
         hints.append(hint)
         isThinking = true

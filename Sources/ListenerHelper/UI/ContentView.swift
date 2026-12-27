@@ -85,6 +85,13 @@ struct ContentView: View {
         HStack {
             Button(model.reviewTitle) { model.reviewCall() }
                 .disabled(model.utterances.isEmpty)
+            if !model.cacheNote.isEmpty {
+                Text(model.cacheNote)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("Скільки токенів останнього запиту до Claude взято з кешу. Читання з кешу значно дешевше й швидше.")
+            }
             Spacer()
             Button {
                 model.saveAs()

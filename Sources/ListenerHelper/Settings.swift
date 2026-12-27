@@ -202,13 +202,13 @@ final class AppSettings: ObservableObject {
     }
     func baseURL(for kind: ProviderKind) -> String { kind.presetBaseURL ?? openAIURL }
 
-    func makeProvider() -> LLMProvider {
+    func makeProvider(onUsage: (@Sendable (CacheUsage) -> Void)? = nil) -> LLMProvider {
         let kind = provider
         switch kind {
         case .ollama:
             return OllamaProvider(baseURL: ollamaURL, model: model(for: kind))
         case .anthropic:
-            return AnthropicProvider(apiKey: key(for: kind), model: model(for: kind), effort: anthropicEffort)
+            return AnthropicProvider(apiKey: key(for: kind), model: model(for: kind), effort: anthropicEffort, onUsage: onUsage)
         default:
             return OpenAICompatibleProvider(baseURL: baseURL(for: kind), apiKey: key(for: kind),
                                             model: model(for: kind), requiresKey: kind.needsKey)
